@@ -19,7 +19,7 @@ pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
     match w {
-        What::Weather => (400.0, 376.0),
+        What::Weather => (400.0, 400.0),
         What::Windows(id) => {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
             let cols = n.min(4) as f32;
@@ -211,6 +211,15 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         let lw = ui.p.measure(l, 12.0, 400) + 5.0;
         ui.text(l, r, 12.0, 400, c.faint);
         ui.text(&v, rect(r.x + lw, r.y, r.w - lw, r.h), 12.0, 600, c.dim);
+    }
+    if let (Some(pm), Some(aqi)) = (w.pm2_5, w.us_aqi) {
+        a.cut_top(4.0);
+        let row = a.cut_top(20.0).columns(2, 8.0);
+        for (r, (label, value)) in row.into_iter().zip([("PM2.5", format!("{pm:.1} µg/m³")), ("US AQI", format!("{aqi:.0}"))]) {
+            let lw = ui.p.measure(label, 12.0, 400) + 5.0;
+            ui.text(label, r, 12.0, 400, c.faint);
+            ui.text(&value, rect(r.x + lw, r.y, r.w - lw, r.h), 12.0, 600, c.dim);
+        }
     }
     a.cut_top(10.0);
     let hours = a.cut_top(92.0);

@@ -43,6 +43,36 @@ pub fn to_show(windows: &[isize], active: isize) -> Option<isize> {
     windows.iter().find(|w| **w == active).or(windows.first()).copied()
 }
 
+/// What a click on an app, or its shortcut, does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// It has no window: start it.
+    Start,
+    /// It is the one in use and the only one: put it away.
+    Hide(isize),
+    /// Bring this window forward.
+    Show(isize),
+}
+
+/// Which window of an app comes next. `windows` are front to back. A window in use goes on to the one at the very
+/// back, so going on and on passes through all of them. `toggle`: whether the one window in use is put away
+/// (a click on the icon) or left alone (a shortcut).
+pub fn next_window(windows: &[isize], active: isize, minimized: impl Fn(isize) -> bool, toggle: bool) -> Next {
+    let Some(first) = windows.first().copied() else { return Next::Start };
+    let front = windows.iter().position(|h| *h == active).filter(|i| !minimized(windows[*i]));
+    match front {
+        Some(i) if windows.len() == 1 => {
+            if toggle {
+                Next::Hide(windows[i])
+            } else {
+                Next::Show(windows[i])
+            }
+        }
+        Some(_) => Next::Show(*windows.last().unwrap()),
+        None => Next::Show(first),
+    }
+}
+
 /// What is left of `tasks` for a screen that shows only its own windows. `pins`: whether pinned apps stay without one.
 pub fn only(tasks: &[Task], pins: bool, here: impl Fn(isize) -> bool) -> Vec<Task> {
     let own = tasks.iter().map(|t| Task { id: t.id.clone(), windows: t.windows.iter().copied().filter(|w| here(*w)).collect(), pinned: t.pinned });
@@ -297,5 +327,34 @@ mod tests {
         assert_eq!(match_app("", r"C:\L\Discord\app-1.0\Tool.exe", &apps), None);
         assert_eq!(match_app("Unknown", r"C:\L\tool.exe", &apps), None);
         assert_eq!(match_app("", "", &[("a", "")]), None);
+    }
+}
+
+#[cfg(test)]
+mod next_tests {
+    use super::*;
+    #[test]
+    fn a_shortcut_goes_through_the_windows_of_an_app() {
+        let none = |_| false;
+        // Not open: start it.
+        assert_eq!(next_window(&[], 5, none, false), Next::Start);
+        // One window, another app in use: bring it forward. Minimized: the same.
+        assert_eq!(next_window(&[7], 5, none, false), Next::Show(7));
+        assert_eq!(next_window(&[7], 7, |h| h == 7, false), Next::Show(7));
+        // One window in use: a click on the icon puts it away, a shortcut leaves it be.
+        assert_eq!(next_window(&[7], 7, none, true), Next::Hide(7));
+        assert_eq!(next_window(&[7], 7, none, false), Next::Show(7));
+        // Three windows, the front one in use: the one at the back comes next, and so on around.
+        let mut order = vec![1, 2, 3];
+        let mut seen = vec![];
+        for _ in 0..3 {
+            let Next::Show(w) = next_window(&order, order[0], none, false) else { panic!() };
+            seen.push(w);
+            order.retain(|x| *x != w);
+            order.insert(0, w);
+        }
+        assert_eq!(seen, vec![3, 2, 1]);
+        // None of its windows in use: the one that was used last.
+        assert_eq!(next_window(&[1, 2, 3], 9, none, false), Next::Show(1));
     }
 }

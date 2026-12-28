@@ -116,6 +116,10 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The keys of a shortcut of the user, as text.
+    HotkeyKeys,
+    /// What a shortcut of the user opens.
+    HotkeyTarget,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,6 +150,37 @@ pub enum Claude {
     Off,
     App,
     Code,
+}
+
+/// What is done in the editor of the shortcuts of the user.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hk {
+    New,
+    Edit(usize),
+    Delete(usize),
+    Toggle(usize),
+    Test(usize),
+    /// Listen for the keys, or stop listening.
+    Record,
+    Kind(smooth_core::hotkeys::Kind),
+    Panel(&'static str),
+    Save,
+    Cancel,
+}
+
+/// A shortcut of the user being added or changed. The keys and the target are in the drafts of their fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HkEdit {
+    /// The one being changed; none for a new one.
+    pub at: Option<usize>,
+    pub kind: smooth_core::hotkeys::Kind,
+    pub panel: &'static str,
+    /// Asked for the keys and waiting for them.
+    pub recording: bool,
+    /// The user has seen the warnings of these keys and goes on.
+    pub confirmed: Option<String>,
+    /// Why it was not saved.
+    pub error: Option<String>,
 }
 
 /// What happens when something is clicked.
@@ -225,6 +260,7 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    Hotkey(Hk),
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -434,6 +470,10 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// The shortcut of the user that is open in the settings.
+    pub hk: Option<HkEdit>,
+    /// Files and programs of the shortcuts that were not found, asked for off the interface's thread.
+    pub gone: std::collections::HashSet<String>,
 }
 
 impl State {
@@ -514,6 +554,8 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            hk: None,
+            gone: Default::default(),
         }
     }
     pub fn today(&self) -> Date {

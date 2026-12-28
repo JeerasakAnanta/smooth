@@ -1088,6 +1088,8 @@ impl App {
                 self.choose(if back { -1 } else { 1 });
             }
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
+            Key::Custom(n) => self.run_shortcut(n as usize, false),
+            Key::Recorded(m, v) => self.recorded(m, v),
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
                 let to = self.st.switch.get(self.st.selected).copied();

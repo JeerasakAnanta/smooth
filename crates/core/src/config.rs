@@ -142,6 +142,8 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    /// [[shortcut]]: keys the user ties to an action.
+    pub shortcut: Vec<crate::hotkeys::Shortcut>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -162,6 +164,8 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    /// The shortcuts of the user ([[shortcut]]) are listened to.
+    pub user_keys: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -317,6 +321,7 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            user_keys: true,
         }
     }
 }
@@ -435,6 +440,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            shortcut: crate::hotkeys::read(&t),
         };
         c.repair();
         c

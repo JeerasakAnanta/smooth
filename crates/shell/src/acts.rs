@@ -377,6 +377,7 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::Hotkey(a) => self.hotkey(a),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -432,32 +433,32 @@ impl App {
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
     fn app(&mut self, id: &str, monitor: isize) {
         let w = self.windows_of(id, monitor);
-        let front = w.iter().position(|h| *h == self.st.active);
-        let away = front.is_some_and(|i| self.st.wins.iter().any(|x| x.hwnd == w[i] && x.minimized));
-        let Some(first) = w.first().copied() else {
-            return self.launch(id.to_string(), false);
-        };
-        match front.filter(|_| !away) {
-            Some(i) if w.len() == 1 => {
+        self.go_to(id, &w, true);
+    }
+    /// A shortcut of an app: start it, bring it forward, or go to its next window, on whatever screen. Never puts it away.
+    pub(crate) fn go_on(&mut self, id: &str) {
+        let w: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.hwnd).collect();
+        self.go_to(id, &w, false);
+    }
+    fn go_to(&mut self, id: &str, w: &[isize], toggle: bool) {
+        use smooth_core::tasks::{next_window, Next};
+        let minimized = |h: isize| self.st.wins.iter().any(|x| x.hwnd == h && x.minimized);
+        match next_window(w, self.st.active, minimized, toggle) {
+            Next::Start => self.launch(id.to_string(), false),
+            Next::Hide(h) => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
-                wins::minimize(w[i]);
+                wins::minimize(h);
             }
-            Some(_) => {
+            Next::Show(h) => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
-                // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
-            }
-            None => {
-                self.close(false);
-                self.poke(id, Poke::Hop(STEP));
-                wins::activate(first);
+                wins::activate(h);
             }
         }
     }
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
-    fn show(&mut self, id: &str) {
+    pub(crate) fn show(&mut self, id: &str) {
         // On whatever screen it is.
         let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.hwnd).collect();
         let Some(w) = smooth_core::tasks::to_show(&all, self.st.active) else {
@@ -607,7 +608,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::HotkeyKeys | Field::HotkeyTarget => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.

@@ -35,6 +35,46 @@ pub enum Key {
     Mute,
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
+    /// Keys the user tied to something: the number given to `set_chords`.
+    Custom(u16),
+    /// The keys that were pressed while `record` was on: modifiers (`MOD_*`) and the key.
+    Recorded(u8, u16),
+}
+
+pub const MOD_WIN: u8 = 1;
+pub const MOD_CTRL: u8 = 2;
+pub const MOD_ALT: u8 = 4;
+pub const MOD_SHIFT: u8 = 8;
+
+/// How many shortcuts of the user the hook can know.
+const CHORDS: usize = 128;
+/// One each: bit 31 set, the number at 16–30, the modifiers at 8–11, the key in 0–7. Zero is an empty place. The hook
+/// only reads these, so it never waits for anyone.
+static CHORD: [AtomicU32; CHORDS] = [const { AtomicU32::new(0) }; CHORDS];
+/// Until when, in milliseconds since the start of Windows, the next keys are for `Key::Recorded`; 0 for not at all.
+static RECORD_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// How long to listen when asked to: a forgotten recording must not keep the keyboard for itself.
+const RECORD_FOR: u64 = 20_000;
+
+/// What the hook listens for from now on: modifiers, key and a number for each. Replaces the earlier ones.
+pub fn set_chords(list: &[(u8, u16, u16)]) {
+    for (i, slot) in CHORD.iter().enumerate() {
+        let v = list.get(i).filter(|c| c.1 <= 255 && c.2 < 0x8000 && c.0 & 15 != 0).map_or(0, |c| 1 << 31 | (c.2 as u32) << 16 | ((c.0 & 15) as u32) << 8 | c.1 as u32);
+        slot.store(v, Relaxed);
+    }
+}
+fn lookup(mods: u8, vk: u16) -> Option<u16> {
+    let want = (mods as u32) << 8 | vk as u32;
+    CHORD.iter().map(|c| c.load(Relaxed)).find(|c| c >> 31 == 1 && c & 0xFFF == want).map(|c| (c >> 16 & 0x7FFF) as u16)
+}
+/// Takes the next key press with its modifiers for `Key::Recorded` instead of passing it on, and nobody else sees it.
+pub fn record(on: bool) {
+    let now = unsafe { GetTickCount64() };
+    let until = if on { now + RECORD_FOR } else { 0 };
+    RECORD_UNTIL.store(until, Relaxed);
+}
+pub fn recording() -> bool {
+    RECORD_UNTIL.load(Relaxed) > unsafe { GetTickCount64() }
 }
 
 /// Handle standalone Win while leaving Win combinations to Windows.
@@ -80,6 +120,8 @@ struct Machine {
     down: [bool; 256],
     /// Keys whose press never got to Windows.
     eaten: [bool; 256],
+    /// Keys that were kept for a shortcut of the user, until they are let go of.
+    mine: [bool; 256],
 }
 impl Default for Machine {
     fn default() -> Self {
@@ -97,6 +139,7 @@ impl Default for Machine {
             hidden: false,
             down: [false; 256],
             eaten: [false; 256],
+            mine: [false; 256],
         }
     }
 }
@@ -118,6 +161,10 @@ struct On {
     /// Windows refuses the keys we would slip in. Some games see to that, even while they are minimised. Then the only
     /// way to keep its Start menu closed is not to tell it about Win at all.
     deaf: bool,
+    /// The number of the shortcut of the user for these modifiers and this key.
+    chords: fn(u8, u16) -> Option<u16>,
+    /// The next keys are to be told, not used.
+    record: bool,
 }
 
 /// The modifiers as Windows sees them.
@@ -130,6 +177,11 @@ struct Held {
 }
 
 impl Machine {
+    /// The modifiers held now, as `MOD_*`.
+    fn mods(&self) -> u8 {
+        let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+        (self.win as u8 * MOD_WIN) | (ctrl as u8 * MOD_CTRL) | (self.alt as u8 * MOD_ALT) | (self.shift as u8 * MOD_SHIFT)
+    }
     /// Some releases never arrive: after Win+L they go to the lock screen, and a program
     /// running as administrator keeps its keys to itself. Without this the letters typed next
     /// would be taken for shortcuts.
@@ -181,6 +233,7 @@ impl Machine {
         let was = std::mem::replace(&mut self.down[i], down);
         let mut out = self.decide(vk, down, was, on, now);
         if !down {
+            self.mine[i] = false;
             out.swallow = std::mem::take(&mut self.eaten[i]);
         } else if !out.swallow {
             self.eaten[i] = false;
@@ -210,7 +263,7 @@ impl Machine {
                     if active && !self.used && (on.win || on.win_only || self.kept) {
                         // Again, for those who hold Win back and give it to Windows only after the other key.
                         out.mask = true;
-                        if !self.kept && !self.with {
+                        if !self.kept && !self.with && !on.record {
                             out.key = Some(Key::Win);
                         }
                     }
@@ -240,6 +293,26 @@ impl Machine {
                 return out;
             }
             _ => {}
+        }
+        // A key we kept for the user goes on being kept while it is held, also when the modifier was let go of first:
+        // its repeats and its release must not reach a program that never saw it pressed.
+        if down && was && self.mine[vk as usize & 255] {
+            return Verdict { swallow: true, mask: false, key: None };
+        }
+        // The keys of the user come before ours. While the switcher is open its keys are its own.
+        if on.record || !on.switching {
+            let mods = self.mods();
+            let key = if on.record { Some(Key::Recorded(mods, vk)) } else { (on.chords)(mods, vk).map(Key::Custom) };
+            if let Some(key) = key {
+                let first = down && !was;
+                if first {
+                    self.mine[vk as usize & 255] = true;
+                    // As with Win+1: Windows must not think that Win or Alt was pressed on its own.
+                    self.kept |= self.win;
+                    self.alt_kept |= self.alt;
+                }
+                return Verdict { swallow: true, mask: first && self.win, key: first.then_some(key) };
+            }
         }
         if on.volume && !self.win {
             let k = match v {
@@ -355,6 +428,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     switching: SWITCHING.load(Relaxed),
                     // Tried out before it matters: once Windows has seen Win it is too late.
                     deaf: down && matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) && !mask_key(),
+                    chords: lookup,
+                    record: recording(),
                 };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
@@ -436,13 +511,31 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
+    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false, chords: no_chords, record: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
     const LWIN: u16 = VK_LWIN.0;
     const ALT: u16 = VK_LMENU.0;
     const TAB: u16 = VK_TAB.0;
+    fn no_chords(_: u8, _: u16) -> Option<u16> {
+        None
+    }
+    /// Alt+1, Win+Y, Ctrl+Alt+Y, Win+1 (ours too) and Alt+Tab (ours too).
+    fn mine(m: u8, vk: u16) -> Option<u16> {
+        match (m, vk) {
+            (MOD_ALT, 0x31) => Some(1),
+            (MOD_WIN, 0x59) => Some(2),
+            (m, 0x59) if m == MOD_ALT | MOD_CTRL => Some(3),
+            (MOD_WIN, 0x31) => Some(9),
+            (MOD_ALT, 0x09) => Some(10),
+            _ => None,
+        }
+    }
+    fn user() -> On {
+        On { chords: mine, ..ALL }
+    }
+    const CTRL_L: u16 = VK_LCONTROL.0;
 
     #[test]
     fn win_alone_opens_start_and_hides_it_from_windows() {
@@ -459,7 +552,7 @@ mod tests {
     }
     #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false };
+        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false, chords: no_chords, record: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -508,7 +601,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf: false };
+            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf: false, chords: no_chords, record: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });
@@ -730,6 +823,116 @@ mod tests {
         assert!(v.iter().all(|v| *v == Verdict::default()));
         let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &[(CTRL, true), (ESC, true), (ESC, false), (CTRL, false)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn a_shortcut_of_the_user_is_ours_and_only_that() {
+        let mut m = Machine::default();
+        let v = run(&mut m, &user(), &[(ALT, true), (0x31, true), (0x31, true), (0x31, false), (ALT, false)]);
+        assert_eq!(v[0], Verdict::default(), "Alt itself goes through");
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Custom(1)) });
+        assert_eq!(v[2], Verdict { swallow: true, ..Default::default() }, "holding the key does not repeat it");
+        assert!(v[3].swallow);
+        assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None }, "Alt alone would open a menu");
+        // Another key, more or fewer modifiers, or the key on its own: all of it is typing.
+        for keys in [
+            &[(ALT, true), (0x32, true), (0x32, false), (ALT, false)][..],
+            &[(ALT, true), (VK_LSHIFT.0, true), (0x31, true), (0x31, false), (VK_LSHIFT.0, false), (ALT, false)],
+            &[(CTRL_L, true), (0x31, true), (0x31, false), (CTRL_L, false)],
+            &[(0x31, true), (0x31, false)],
+        ] {
+            assert!(run(&mut Machine::default(), &user(), keys).iter().all(|v| *v == Verdict::default()));
+        }
+        // Released in the other order: still nobody is left with a key that stays down.
+        let v = run(&mut Machine::default(), &user(), &[(ALT, true), (0x31, true), (ALT, false), (0x31, false), (0x31, true), (0x31, false)]);
+        assert!(v[1].swallow && v[3].swallow, "the release goes where the press went");
+        assert!(!v[4].swallow && !v[5].swallow && v[4].key.is_none(), "and what is typed next is typed");
+    }
+    #[test]
+    fn a_key_held_after_its_modifier_is_let_go_stays_ours() {
+        // Alt+1, Alt let go first, 1 still held: its repeats and its release are not typed.
+        let v = run(&mut Machine::default(), &user(), &[(ALT, true), (0x31, true), (ALT, false), (0x31, true), (0x31, true), (0x31, false)]);
+        assert_eq!(v[1].key, Some(Key::Custom(1)));
+        assert!(v[3].swallow && v[3].key.is_none(), "the repeat");
+        assert!(v[4].swallow && v[4].key.is_none());
+        assert!(v[5].swallow, "the release");
+        // Then it is typing again, and the same keys work again.
+        let mut m = Machine::default();
+        run(&mut m, &user(), &[(ALT, true), (0x31, true), (ALT, false), (0x31, true), (0x31, false)]);
+        let v = run(&mut m, &user(), &[(0x31, true), (0x31, false), (ALT, true), (0x31, true), (0x31, false), (ALT, false)]);
+        assert!(!v[0].swallow && !v[1].swallow);
+        assert_eq!(v[3].key, Some(Key::Custom(1)));
+        // Same with Ctrl+Alt+Y.
+        let v = run(&mut Machine::default(), &user(), &[(CTRL_L, true), (ALT, true), (0x59, true), (CTRL_L, false), (ALT, false), (0x59, true), (0x59, false)]);
+        assert_eq!(v[2].key, Some(Key::Custom(3)));
+        assert!(v[5].swallow && v[6].swallow);
+    }
+    #[test]
+    fn keys_without_a_modifier_are_not_taken() {
+        set_chords(&[(0, 0x31, 5), (MOD_ALT, 0x32, 6)]);
+        assert_eq!((lookup(0, 0x31), lookup(MOD_ALT, 0x32)), (None, Some(6)));
+        set_chords(&[]);
+    }
+    #[test]
+    fn shortcuts_with_win_and_ctrl() {
+        let v = run(&mut Machine::default(), &user(), &[(LWIN, true), (0x59, true), (0x59, false), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::Custom(2)) });
+        assert!(v[2].swallow);
+        assert_eq!(v[3], Verdict { swallow: false, mask: true, key: None }, "Start must not open afterwards");
+        let v = run(&mut Machine::default(), &user(), &[(CTRL_L, true), (ALT, true), (0x59, true), (0x59, false), (ALT, false), (CTRL_L, false)]);
+        assert_eq!(v[2].key, Some(Key::Custom(3)));
+        assert!(v[4].mask);
+        // Ctrl+Y alone, and Win+Ctrl+Y, are not among them.
+        let v = run(
+            &mut Machine::default(),
+            &user(),
+            &[(CTRL_L, true), (0x59, true), (0x59, false), (CTRL_L, false), (LWIN, true), (CTRL_L, true), (0x59, true), (0x59, false), (CTRL_L, false), (LWIN, false)],
+        );
+        assert!(v.iter().all(|v| v.key.is_none() && !v.swallow));
+    }
+    #[test]
+    fn the_user_comes_before_us_but_the_switcher_does_not() {
+        let v = run(&mut Machine::default(), &user(), &[(LWIN, true), (0x31, true), (0x31, false), (LWIN, false)]);
+        assert_eq!(v[1].key, Some(Key::Custom(9)), "not the first app of the bar");
+        let v = run(&mut Machine::default(), &user(), &[(ALT, true), (TAB, true), (TAB, false)]);
+        assert_eq!(v[1].key, Some(Key::Custom(10)), "not the switcher");
+        // Open already, it keeps its keys.
+        let mut m = Machine::default();
+        run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
+        let v = run(&mut m, &On { chords: mine, switching: true, ..ALL }, &[(TAB, false), (0x31, true), (0x31, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::SwitchKey(0x31)) });
+    }
+    #[test]
+    fn recording_takes_the_keys_and_nothing_happens() {
+        let on = On { record: true, ..user() };
+        let v = run(&mut Machine::default(), &on, &[(ALT, true), (0x31, true), (0x31, false), (ALT, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Recorded(MOD_ALT, 0x31)) }, "not Custom(1)");
+        assert!(v[2].swallow && v[3].mask);
+        let v = run(&mut Machine::default(), &on, &[(ALT, true), (TAB, true), (TAB, false), (ALT, false)]);
+        assert_eq!(v[1].key, Some(Key::Recorded(MOD_ALT, TAB)), "not the switcher");
+        let v = run(&mut Machine::default(), &on, &[(VK_ESCAPE.0, true), (VK_ESCAPE.0, false)]);
+        assert_eq!(v[0].key, Some(Key::Recorded(0, VK_ESCAPE.0)));
+        let v = run(&mut Machine::default(), &on, &[(LWIN, true), (0x31, true), (0x31, false), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::Recorded(MOD_WIN, 0x31)) });
+        assert_eq!(v[3], Verdict { swallow: false, mask: true, key: None });
+        // Win alone does not open Start while somebody is choosing keys.
+        let v = run(&mut Machine::default(), &on, &[(LWIN, true), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: false, mask: true, key: None });
+        // Over, everything is as before.
+        let v = run(&mut Machine::default(), &user(), &[(ALT, true), (0x31, true)]);
+        assert_eq!(v[1].key, Some(Key::Custom(1)));
+    }
+    #[test]
+    fn fifty_shortcuts_and_none() {
+        let list: Vec<(u8, u16, u16)> = (0..50).map(|i| (MOD_ALT | if i % 2 == 0 { MOD_SHIFT } else { 0 }, 0x41 + (i / 2) as u16, i as u16 + 100)).collect();
+        set_chords(&list);
+        assert!(list.iter().all(|c| lookup(c.0, c.1) == Some(c.2)));
+        assert_eq!((lookup(MOD_ALT, 0x7A), lookup(MOD_CTRL, 0x41), lookup(0, 0x41)), (None, None, None));
+        set_chords(&[]);
+        assert!(list.iter().all(|c| lookup(c.0, c.1).is_none()));
+        record(true);
+        assert!(recording());
+        record(false);
+        assert!(!recording());
     }
     #[test]
     fn everything_off_changes_nothing() {

@@ -980,6 +980,11 @@ impl App {
                 self.dirty |= topic::PRIVACY;
             }
             Msg::Notes(e) => self.notes(e),
+            Msg::Said(t, b) => self.say(&t, &b),
+            Msg::Gone(v) => {
+                st.gone = v.into_iter().collect();
+                self.dirty |= topic::VIEW;
+            }
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
@@ -1306,7 +1311,7 @@ impl App {
             self.volume_shown();
         }
     }
-    fn take_keys(&self) {
+    pub(crate) fn take_keys(&self) {
         let g = &self.st.cfg.general;
         let on = !self.run.trial && !self.game;
         let win_only = !self.run.trial && self.game && g.win_key;
@@ -1319,7 +1324,12 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        // The shortcuts of the user, but not in a game that has the screen, and never with --try.
+        let table = crate::hotkeys::chord_table(&self.st.cfg);
+        let custom = !self.run.trial && !self.game && !table.is_empty();
+        keys::set_chords(if custom { &table } else { &[] });
+        let recording = !self.run.trial && keys::recording();
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) || custom || recording {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1328,6 +1338,7 @@ impl App {
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
         self.take_keys();
+        self.look_for_targets();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         if on && g.replace_taskbar {
@@ -1663,6 +1674,7 @@ impl App {
         if fresh || was {
             self.prepare(&what);
         }
+        self.hk_guard();
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
@@ -1756,6 +1768,7 @@ impl App {
         }
         self.commit_field();
         self.set_field(None);
+        self.hk_guard();
         self.forget_password();
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
@@ -2139,6 +2152,12 @@ impl App {
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
+        }
+        if was.shortcut != now.shortcut || was.general.user_keys != now.general.user_keys {
+            self.take_keys();
+        }
+        if was.shortcut != now.shortcut {
+            self.look_for_targets();
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();

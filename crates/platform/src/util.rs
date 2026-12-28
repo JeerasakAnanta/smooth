@@ -262,6 +262,20 @@ pub fn reveal(path: &str) {
     run("explorer.exe", &format!("/select,\"{path}\""), false);
 }
 
+/// A second try at bringing a window to the front, while attached to the thread of the one that is there.
+fn share_the_front(w: HWND) {
+    unsafe {
+        let front = GetForegroundWindow();
+        let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(front, None));
+        let shared = them != 0 && them != me && AttachThreadInput(me, them, true).as_bool();
+        let _ = BringWindowToTop(w);
+        let _ = SetForegroundWindow(w);
+        if shared {
+            let _ = AttachThreadInput(me, them, false);
+        }
+    }
+}
+
 /// Bring a window to the front and give it the keyboard.
 pub fn foreground(w: HWND) {
     unsafe {
@@ -269,7 +283,11 @@ pub fn foreground(w: HWND) {
         // programs; then only the way Alt+Tab goes is open.
         let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
         if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 {
-            let _ = SetForegroundWindow(w);
+            if !SetForegroundWindow(w).as_bool() {
+                // From a shortcut, the window in front belongs to another program, and Windows may refuse. Sharing
+                // the input state with its thread is the way Windows allows for a program that is being used.
+                share_the_front(w);
+            }
         } else {
             SwitchToThisWindow(w, true);
         }

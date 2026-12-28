@@ -5,6 +5,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
+use smooth_core::hotkeys::{self as hk, Kind as Does};
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
@@ -335,6 +336,7 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Windows shows its own banners too"), tr("You can switch them off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
         }
         Page::Keys => {
+            custom_keys(l);
             l.section(tr("Taken over from Windows"));
             l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+N, Win+B, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
             l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
@@ -526,4 +528,90 @@ fn accent(l: &mut List) {
 fn short_url(u: &str) -> String {
     let host = u.split("//").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
     format!("{host}/…")
+}
+
+/// The shortcuts of the user: the list, and the editor under it.
+fn custom_keys(l: &mut List) {
+    let st = l.ui.st;
+    let cfg = &st.cfg;
+    l.section(tr("Your own shortcuts"));
+    l.toggle(tr("Listen for my shortcuts"), tr("Switches all of them off at once"), cfg.general.user_keys, |c| c.general.user_keys ^= true);
+    l.note(tr("A shortcut opens an app, runs a command like in search, opens a link or a file, or opens one of these panels. It never runs a command line. Alt-based keys, such as Alt+1, rarely clash with anything."));
+    let states = hk::states(&cfg.shortcut);
+    for (i, s) in cfg.shortcut.iter().enumerate() {
+        let mut state = states.get(i).cloned().unwrap_or(Err("Smooth does not know these keys"));
+        // The app is gone, or the file: marked as not usable until it is back.
+        if state.is_ok() {
+            if let Some(why) = crate::hotkeys::target_missing(st, s) {
+                state = Err(why);
+            }
+        }
+        let what = crate::hotkeys::shortcut_what(st, s);
+        let sub = what;
+        let keys = if s.keys.trim().is_empty() { "?".to_string() } else { s.keys.clone() };
+        let w = 56.0 + 60.0 + 36.0 + 36.0 + 18.0;
+        let q = l.row(&keys, &sub, w);
+        if let Err(why) = &state {
+            l.note(tr(why));
+        }
+        let Some(q) = q else { continue };
+        let mut x = q.right();
+        let mut put = |wd: f32| {
+            x -= wd;
+            let r = rect(x, q.cy() - 16.0, wd, 32.0);
+            x -= 6.0;
+            r
+        };
+        let del = put(32.0);
+        l.ui.button(del, Some(g::DELETE), "", Kind::Quiet, Act::Hotkey(Hk::Delete(i))).label = tr("Delete shortcut").into();
+        let edit = put(32.0);
+        l.ui.button(edit, Some(g::TEXT), "", Kind::Quiet, Act::Hotkey(Hk::Edit(i))).label = tr("Change shortcut").into();
+        let test = put(60.0);
+        l.ui.button(test, None, tr("Test"), Kind::Normal, Act::Hotkey(Hk::Test(i))).detail = keys.clone();
+        let on = put(56.0);
+        let sp = l.ui.button(on, None, if s.enabled { tr("On") } else { tr("Off") }, if s.enabled && state.is_ok() { Kind::Primary } else { Kind::Normal }, Act::Hotkey(Hk::Toggle(i)));
+        sp.role = Role::Toggle(s.enabled);
+        sp.detail = keys.clone();
+    }
+    let Some(e) = st.hk.as_ref() else {
+        if cfg.shortcut.len() < hk::MAX {
+            l.button(tr("New shortcut"), "", tr("Add"), Act::Hotkey(Hk::New));
+        }
+        return;
+    };
+    l.section(if e.at.is_some() { tr("Change shortcut") } else { tr("New shortcut") });
+    // The keys: written, or pressed.
+    let sub = if e.recording { tr("Press the keys now. Esc cancels.") } else { tr("Press Record and then the keys, or write them like Alt+1") };
+    let total = (l.a.w - 2.0 * ROW_PAD) * 0.5;
+    if let Some(q) = l.row(tr("Keys"), sub, total) {
+        let rec = rect(q.right() - 96.0, q.cy() - 17.0, 96.0, 34.0);
+        let fld = rect(q.right() - total, q.cy() - 17.0, total - 104.0, 34.0);
+        l.ui.field(fld, Field::HotkeyKeys, "Alt+1", None, 13.0);
+        if let Some(s) = l.ui.out.spots.last_mut() {
+            s.detail = tr("Keys").into();
+        }
+        let label = if e.recording { tr("Stop") } else { tr("Record") };
+        l.ui.button(rec, Some(g::KEYBOARD), label, if e.recording { Kind::Primary } else { Kind::Normal }, Act::Hotkey(Hk::Record));
+    }
+    let kinds: Vec<(String, bool, Act)> = Does::ALL.iter().map(|k| (tr(k.label()).to_string(), e.kind == *k, Act::Hotkey(Hk::Kind(*k)))).collect();
+    l.choose(tr("It does"), "", &kinds);
+    match e.kind {
+        Does::Panel => {
+            let panels: Vec<(String, bool, Act)> = hk::PANELS.iter().map(|p| (tr(p.1).to_string(), e.panel == p.0, Act::Hotkey(Hk::Panel(p.0)))).collect();
+            l.choose(tr("Panel"), "", &panels[..3]);
+            l.choose("", "", &panels[3..]);
+        }
+        Does::App => l.field(tr("App"), tr("Its name, or the path of an .exe file"), Field::HotkeyTarget, tr("Name of an app")),
+        Does::Command => l.field(tr("Command"), tr("As you would write it in search, such as: yt lo-fi"), Field::HotkeyTarget, tr("Command")),
+        Does::Open => l.field(tr("Link or file"), tr("An http or https link, or the path of a file or folder"), Field::HotkeyTarget, "https://"),
+    }
+    for n in crate::hotkeys::hk_notes(st, e) {
+        l.note(&n);
+    }
+    if let Some(q) = l.row("", "", 220.0) {
+        let save = rect(q.right() - 100.0, q.cy() - 16.0, 100.0, 32.0);
+        let cancel = rect(save.x - 112.0, q.cy() - 16.0, 100.0, 32.0);
+        l.ui.button(cancel, None, tr("Cancel"), Kind::Normal, Act::Hotkey(Hk::Cancel));
+        l.ui.button(save, None, tr("Save"), Kind::Primary, Act::Hotkey(Hk::Save));
+    }
 }

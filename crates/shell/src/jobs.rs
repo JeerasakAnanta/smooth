@@ -32,6 +32,10 @@ pub enum Msg {
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
     Notes(os::notify::Event),
+    /// Something to tell, from a thread.
+    Said(String, String),
+    /// The targets of the shortcuts that are not there.
+    Gone(Vec<String>),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
@@ -322,7 +326,17 @@ pub fn weather(link: &Link, t: &Town) {
         t.lat, t.lon
     );
     let link = link.clone();
-    thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
+    let air = format!("https://air-quality-api.open-meteo.com/v1/air-quality?latitude={:.3}&longitude={:.3}&current=pm2_5,us_aqi&timezone=auto", t.lat, t.lon);
+    thread("weather", move || {
+        let weather = os::web::get(&url).ok().and_then(|j| feeds::weather(&j)).map(|mut w| {
+            if let Some((pm2_5, us_aqi)) = os::web::get(&air).ok().and_then(|j| feeds::air_quality(&j)) {
+                w.pm2_5 = Some(pm2_5);
+                w.us_aqi = Some(us_aqi);
+            }
+            w
+        });
+        link.send(Msg::Weather(weather));
+    });
 }
 pub fn towns(link: &Link, name: &str) {
     // It knows `zh`, but not `zh-tw`.

@@ -654,6 +654,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         feels: 15.4,
         wind: 14.0,
         humidity: 62.0,
+        pm2_5: Some(8.4),
+        us_aqi: Some(35.0),
         sky: Sky::Partly,
         day: true,
         hours: (0..24).map(|i| (((16 + i) % 24) as u8, 17.0 - i as f32 * 0.4, if i % 5 == 3 { Sky::Rain } else { Sky::Partly }, i as f32 * 7.0 % 60.0)).collect(),

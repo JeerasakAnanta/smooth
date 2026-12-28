@@ -47,7 +47,7 @@ Smooth เข้ามาทำหน้าที่แทนแถบงาน 
 
 สีจะปรับตามวอลเปเปอร์ มีธีมมืดและสว่าง ควบคุมได้ด้วยแป้นพิมพ์ ชื่อและค่าต่าง ๆ รองรับโปรแกรมอ่านหน้าจอ และไม่มีการเคลื่อนไหวเมื่อ Windows ตั้งค่าให้ปิดแอนิเมชัน
 
-**ภาษา:** English, Čeština, Deutsch, Español, Français, Italiano, Magyar, Polski, Português, Tiếng Việt, Türkçe, Русский, 日本語, 简体中文, 繁體中文, 한국어 และภาษาไทย Smooth ใช้ภาษาที่ตั้งไว้ใน Windows หรือภาษาที่เลือกใน *Settings → General* หากต้องการปรับคำแปลหรือเพิ่มภาษา ดู [วิธีแก้ไข](CONTRIBUTING.md#languages)
+**ภาษา:** English, Čeština, Deutsch, Español, Français, Italiano, Magyar, Polski, Português, Tiếng Việt, Türkçe, Русский, 日本語, 简体中文, 繁體中文, 한국어 และไทย Smooth ใช้ภาษาที่ตั้งไว้ใน Windows หรือภาษาที่เลือกใน *Settings → General* หากต้องการปรับคำแปลหรือเพิ่มภาษา ดู [วิธีแก้ไข](CONTRIBUTING.md#languages)
 
 | ปุ่ม | การทำงาน |
 |---|---|

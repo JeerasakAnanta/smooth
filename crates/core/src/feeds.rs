@@ -55,6 +55,8 @@ pub struct Weather {
     pub feels: f32,
     pub wind: f32,
     pub humidity: f32,
+    pub pm2_5: Option<f32>,
+    pub us_aqi: Option<f32>,
     pub sky: Sky,
     pub day: bool,
     /// Local hour, temperature, sky, chance of rain.
@@ -89,11 +91,19 @@ pub fn weather(json: &str) -> Option<Weather> {
         feels: f(&c["apparent_temperature"]),
         wind: f(&c["wind_speed_10m"]),
         humidity: f(&c["relative_humidity_2m"]),
+        pm2_5: None,
+        us_aqi: None,
         sky: sky(c["weather_code"].as_i64()?),
         day: c["is_day"].as_i64() != Some(0),
         hours,
         days,
     })
+}
+
+pub fn air_quality(json: &str) -> Option<(f32, f32)> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let c = v.get("current")?;
+    Some((c["pm2_5"].as_f64()? as f32, c["us_aqi"].as_f64()? as f32))
 }
 
 /// The public contributions calendar of a GitHub profile: `(date, level 0-4, count)`, oldest first.
