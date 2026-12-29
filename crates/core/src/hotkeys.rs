@@ -386,6 +386,15 @@ pub fn has_drive(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
 }
+/// The ids of installed apps that look like paths but are none: `{GUID}\cmd.exe` from Windows and
+/// `steam://rungameid/440`. They are only looked up among the installed apps, never on the disk.
+pub fn is_app_id(s: &str) -> bool {
+    if let Some(game) = s.strip_prefix("steam://rungameid/") {
+        return !game.is_empty() && game.bytes().all(|c| c.is_ascii_digit());
+    }
+    let Some((folder, rest)) = s.strip_prefix('{').and_then(|s| s.split_once("}\\")) else { return false };
+    folder.len() == 36 && folder.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') && !rest.contains(':') && rest.split(['\\', '/']).all(|part| !part.is_empty() && part != "..")
+}
 fn plain(s: &str) -> bool {
     s.len() <= 2048 && !s.chars().any(|c| c.is_control())
 }
@@ -436,6 +445,9 @@ pub fn target_problem(kind: Kind, target: &str) -> Option<&'static str> {
             let path = t.contains(['\\', '/']) || t.chars().nth(1) == Some(':');
             if t.contains('%') {
                 return Some("This contains characters that cannot be used");
+            }
+            if is_app_id(t) {
+                return None;
             }
             // A file is named by its whole path on a drive: Windows would look for a short one in other places.
             if path && !has_drive(t) && !is_network(t) && !has_stream(t) {
@@ -521,6 +533,30 @@ mod tests {
     use super::*;
     fn c(s: &str) -> Chord {
         Chord::parse(s).unwrap()
+    }
+    #[test]
+    fn the_ids_of_installed_apps_are_not_taken_for_paths() {
+        for ok in [
+            r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe",
+            r"{6D809377-6AF0-444B-8957-A3773F02200E}\Altair\AI Studio 2026.1.1\AI Studio.exe",
+            r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\comexp.msc",
+            "steam://rungameid/440",
+        ] {
+            assert!(target_problem(Kind::App, ok).is_none(), "{ok}");
+            // Only as an app: a link or a file stays as strict as it was.
+            assert!(target_problem(Kind::Open, ok).is_some(), "{ok}");
+        }
+        for bad in [
+            r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\..\x.exe",
+            r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\a.exe::$DATA",
+            r"{not-a-guid}\x.exe",
+            r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\",
+            "steam://rungameid/",
+            "steam://rungameid/440/x",
+            "steam://install/440",
+        ] {
+            assert!(target_problem(Kind::App, bad).is_some(), "{bad}");
+        }
     }
     #[test]
     fn keys_are_read_and_written() {

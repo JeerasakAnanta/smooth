@@ -58,8 +58,9 @@ impl App {
     }
 }
 
+/// A program named by its file, which may be looked for on the disk. The id of an installed app can end in .exe as well.
 fn is_exe_path(t: &str) -> bool {
-    t.contains(['\\', '/']) && t.to_ascii_lowercase().ends_with(".exe")
+    hk::has_drive(t) && t.to_ascii_lowercase().ends_with(".exe")
 }
 
 /// Can what the search finds be done by a key? Nothing that ends the session, nothing that opens what the user did not name.
@@ -367,11 +368,16 @@ fn typed_target(st: &State, e: &HkEdit) -> Option<String> {
     let typed = st.draft(Field::HotkeyTarget).to_string();
     Some(match e.kind {
         Kind::Panel => e.panel.to_string(),
-        Kind::App => match guess_app(st, &typed) {
-            Some(id) if !typed.contains(['\\', '/']) => id,
-            _ if is_exe_path(hk::clean(Kind::App, &typed).as_str()) => hk::clean(Kind::App, &typed),
-            _ => return None,
-        },
+        Kind::App => {
+            let t = hk::clean(Kind::App, &typed);
+            // The path of a file is kept as written; a name or an id is that of an installed app.
+            match guess_app(st, &t) {
+                Some(id) if !hk::has_drive(&t) => id,
+                // A short path goes on as well, to be told what is wrong with it.
+                _ if t.contains(['\\', '/']) && t.to_ascii_lowercase().ends_with(".exe") => t,
+                _ => return None,
+            }
+        }
         k => hk::clean(k, &typed),
     })
 }
@@ -508,6 +514,27 @@ mod tests {
         assert_eq!(resolve_app(&st, ""), None);
         assert_eq!(resolve_app(&st, r"C:\nowhere\x.exe"), None);
         assert_eq!(guess_app(&st, r"C:\nowhere\x.exe"), None);
+    }
+    #[test]
+    fn an_app_whose_id_looks_like_a_path_can_have_a_shortcut() {
+        const CMD: &str = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe";
+        const GAME: &str = "steam://rungameid/440";
+        let mut st = state();
+        st.apps.extend([(CMD, "Command Prompt"), (GAME, "Team Fortress 2")].map(|(i, n)| Installed { id: i.into(), name: n.into(), ..Default::default() }));
+        let e = HkEdit { at: None, kind: Kind::App, panel: "start", recording: false, confirmed: None, error: None };
+        for (id, name) in [(CMD, "Command Prompt"), (GAME, "Team Fortress 2")] {
+            for typed in [name, id] {
+                st.drafts.insert(Field::HotkeyTarget, TextBox::new(typed));
+                assert_eq!(typed_target(&st, &e).as_deref(), Some(id), "{typed}");
+            }
+            let s = Shortcut { keys: "Alt+1".into(), kind: Kind::App, target: id.into(), enabled: true };
+            assert!(hk::states(std::slice::from_ref(&s))[0].is_ok(), "{id}: its keys are listened to");
+            assert!(!need_disk(&s), "{id}: an id is not a file");
+            assert_eq!(target_missing(&st, &s), None, "{id}");
+        }
+        // Uninstalled, it is told as missing although nothing was asked of the disk.
+        let s = Shortcut { keys: "Alt+1".into(), kind: Kind::App, target: CMD.into(), enabled: true };
+        assert_eq!(target_missing(&state(), &s), Some("The app is not found"));
     }
     #[test]
     fn the_windows_of_a_program_are_told_by_its_file() {
