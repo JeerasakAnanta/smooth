@@ -9,6 +9,7 @@ use smooth_core::hotkeys::{self as hk, Chord, Kind, Shortcut};
 use smooth_core::i18n::tr;
 use smooth_platform::keys;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// The installed app a shortcut means: by its id, or exactly by its name or file. Never a guess, as a shortcut
 /// whose app was removed must not open another one that looks like it.
@@ -119,6 +120,9 @@ impl App {
                 } else if is_exe_path(target) {
                     // A program that is not among the installed apps: its windows are told by the file they run from.
                     self.go_on_exe(target);
+                } else if self.st.apps.is_empty() {
+                    // Smooth has only just started: it is done when the list is there.
+                    self.early = Some((s.clone(), Instant::now()));
                 } else {
                     self.say(tr("App not found"), target);
                 }
@@ -147,6 +151,14 @@ impl App {
                     _ => self.say(tr("This shortcut cannot be used"), target),
                 }
             }
+        }
+    }
+
+    /// The list of apps is there: what was pressed while it was on its way is done now.
+    pub fn run_early(&mut self) {
+        let Some((s, at)) = self.early.take() else { return };
+        if let Some(i) = still_wanted(&self.st.cfg.shortcut, &s, at.elapsed()) {
+            self.run_shortcut(i, false);
         }
     }
 
@@ -362,6 +374,14 @@ impl App {
     }
 }
 
+/// How long after the press it is still expected that something opens.
+const EARLY: Duration = Duration::from_secs(20);
+
+/// Where the shortcut that was pressed early is now, unless it was changed or it was too long ago.
+fn still_wanted(list: &[Shortcut], s: &Shortcut, ago: Duration) -> Option<usize> {
+    list.iter().position(|x| x == s).filter(|_| ago < EARLY)
+}
+
 /// What the editor holds as the target: the id of an app, the line, the path, the name of a panel. None for an app that is
 /// neither installed nor the path of an .exe file.
 fn typed_target(st: &State, e: &HkEdit) -> Option<String> {
@@ -535,6 +555,14 @@ mod tests {
         // Uninstalled, it is told as missing although nothing was asked of the disk.
         let s = Shortcut { keys: "Alt+1".into(), kind: Kind::App, target: CMD.into(), enabled: true };
         assert_eq!(target_missing(&state(), &s), Some("The app is not found"));
+    }
+    #[test]
+    fn a_press_before_the_apps_arrived_is_done_unless_it_is_old_or_changed() {
+        let s = |k: &str| Shortcut { keys: k.into(), kind: Kind::App, target: "notepad".into(), enabled: true };
+        let list = [s("Alt+1"), s("Alt+2")];
+        assert_eq!(still_wanted(&list, &s("Alt+2"), Duration::from_secs(3)), Some(1));
+        assert_eq!(still_wanted(&list, &s("Alt+2"), EARLY), None);
+        assert_eq!(still_wanted(&list, &s("Alt+3"), Duration::ZERO), None);
     }
     #[test]
     fn the_windows_of_a_program_are_told_by_its_file() {

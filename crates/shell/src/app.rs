@@ -240,6 +240,8 @@ pub struct App {
     pins_were: Vec<String>,
     /// A change of the typing language was told, and is looked for until then.
     typing_until: Option<Instant>,
+    /// A shortcut of an app that was pressed before the list of apps had arrived, and when.
+    pub(crate) early: Option<(smooth_core::hotkeys::Shortcut, Instant)>,
     quit: bool,
 }
 
@@ -338,6 +340,7 @@ impl App {
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             typing_until: None,
+            early: None,
             quit: false,
         };
         a.tidy();
@@ -1075,6 +1078,7 @@ impl App {
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
+                self.run_early();
             }
             Msg::AppsChanged => {
                 self.apps_changed(1200);
