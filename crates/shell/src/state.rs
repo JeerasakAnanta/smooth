@@ -418,8 +418,6 @@ pub struct State {
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
-    /// The language of the keyboard, as `TH`; empty when there is only one.
-    pub typing: String,
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
@@ -514,7 +512,6 @@ impl State {
             mode: None,
             plans: vec![],
             in_use: Default::default(),
-            typing: String::new(),
             stats: Default::default(),
             cpu: Default::default(),
             traffic: Default::default(),

@@ -33,9 +33,6 @@ use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// How long a change of the typing language is waited for: as long as somebody may hold Win.
-const TYPING_WAIT: Duration = Duration::from_secs(5);
-
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
@@ -65,8 +62,6 @@ pub enum Tick {
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
-    /// Which language does the keyboard type in now?
-    Typing,
     Apps,
     Files,
     Towns,
@@ -238,8 +233,6 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
-    /// A change of the typing language was told, and is looked for until then.
-    typing_until: Option<Instant>,
     /// A shortcut of an app that was pressed before the list of apps had arrived, and when.
     pub(crate) early: Option<(smooth_core::hotkeys::Shortcut, Instant)>,
     quit: bool,
@@ -339,7 +332,6 @@ impl App {
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
-            typing_until: None,
             early: None,
             quit: false,
         };
@@ -362,7 +354,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look, Tick::Typing] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -622,16 +614,6 @@ impl App {
                 self.after(Tick::Look, 2000);
             }
             Tick::Cover => taskbar::cover_again(),
-            Tick::Typing => {
-                let now = util::typing_now();
-                if self.st.typing != now {
-                    self.st.typing = now;
-                    self.typing_until = None;
-                    self.dirty |= topic::TYPING;
-                } else if self.typing_until.is_some_and(|t| Instant::now() < t) {
-                    self.after(Tick::Typing, 200);
-                }
-            }
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
                 if self.soft {
@@ -841,12 +823,6 @@ impl App {
     }
 
     fn shell(&mut self, code: u32, h: isize) {
-        // A change of the typing language is told this way too: HSHELL_LANGUAGE, or 0x38 on Windows 11. It comes when
-        // the key is pressed, and Windows only makes the change when Win is let go of, so look until it is there.
-        if matches!(code, 8 | 0x38) {
-            self.typing_until = Some(Instant::now() + TYPING_WAIT);
-        }
-        self.after(Tick::Typing, 100);
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
         if code == FLASH && self.pass_to(h) {
@@ -1015,8 +991,6 @@ impl App {
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
-                // Each program may type in a language of its own.
-                self.after(Tick::Typing, 100);
                 self.tray_foreground(false);
                 if self.game {
                     self.after(Tick::Windows, 40);
