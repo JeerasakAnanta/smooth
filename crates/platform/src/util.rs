@@ -161,6 +161,23 @@ fn language_name(id: u16) -> String {
     unsafe { windows::Win32::Globalization::LCIDToLocaleName(id as u32, Some(&mut name), 0) };
     text(&name)
 }
+/// The language the keyboard types in for the program in front, such as `TH`. Empty when there is nothing to switch
+/// between. Windows keeps it for each thread, so it is asked of the one that has the keyboard.
+pub fn typing_now() -> String {
+    unsafe {
+        if GetKeyboardLayoutList(None) < 2 {
+            return String::new();
+        }
+        let mut i = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let focus = GetGUIThreadInfo(0, &mut i).is_ok() && !i.hwndFocus.is_invalid();
+        let thread = GetWindowThreadProcessId(if focus { i.hwndFocus } else { GetForegroundWindow() }, None);
+        short_language(&language_name(GetKeyboardLayout(thread).0 as usize as u16))
+    }
+}
+/// `th-TH` → `TH`.
+fn short_language(name: &str) -> String {
+    name.split('-').next().unwrap_or_default().to_uppercase()
+}
 /// The languages of the keyboards the user can switch between.
 pub fn typed_languages() -> Vec<String> {
     let mut all = [windows::Win32::UI::Input::KeyboardAndMouse::HKL::default(); 32];
@@ -406,6 +423,11 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_typing_language_is_told_in_two_letters() {
+        let short = super::short_language;
+        assert_eq!((short("th-TH"), short("en-US"), short("")), ("TH".into(), "EN".into(), String::new()));
+    }
     #[test]
     fn knows_the_language_of_windows() {
         let name = super::ui_language();
