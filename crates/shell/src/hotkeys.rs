@@ -68,7 +68,7 @@ fn is_exe_path(t: &str) -> bool {
 fn safe(a: &Act) -> bool {
     match a {
         Act::Session(s) => matches!(s, Session::Lock | Session::Sleep),
-        Act::Url(u) => hk::is_web(u) || u.starts_with("ms-settings:") || u.starts_with("ms-screenclip:") || u == "taskmgr.exe",
+        Act::Url(u) => hk::is_web(u) || u.starts_with("ms-settings:") || u.starts_with("ms-screenclip:") || *u == smooth_platform::util::system("taskmgr.exe"),
         Act::Launch(_) | Act::Timer(_) | Act::Copy(_) | Act::Window(_) | Act::Open(_) | Act::Focus | Act::ColorPicker => true,
         _ => false,
     }
@@ -646,12 +646,24 @@ mod tests {
             Act::Url("file:///C:/x.exe".into()),
             Act::Url(r"C:\x\evil.exe".into()),
             Act::Url("javascript:1".into()),
+            // Only the Task Manager of Windows, by its full path.
+            Act::Url("taskmgr.exe".into()),
+            Act::LoadSettings,
+            Act::Install,
+            Act::Session(Session::Hibernate),
             Act::Quit,
             Act::Uninstall("x".into()),
         ] {
             assert!(!safe(&a));
         }
-        for a in [Act::Session(Session::Lock), Act::Url("https://youtube.com/results?search_query=x".into()), Act::Url("ms-settings:display".into()), Act::Timer(60), Act::Launch("code".into())] {
+        for a in [
+            Act::Session(Session::Lock),
+            Act::Url("https://youtube.com/results?search_query=x".into()),
+            Act::Url("ms-settings:display".into()),
+            Act::Timer(60),
+            Act::Launch("code".into()),
+            Act::Url(smooth_platform::util::system("taskmgr.exe")),
+        ] {
             assert!(safe(&a));
         }
     }
