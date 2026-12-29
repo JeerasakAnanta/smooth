@@ -562,16 +562,16 @@ fn custom_keys(l: &mut List) {
             x -= 6.0;
             r
         };
-        let del = put(32.0);
-        l.ui.button(del, Some(g::DELETE), "", Kind::Quiet, Act::Hotkey(Hk::Delete(i))).label = tr("Delete shortcut").into();
-        let edit = put(32.0);
-        l.ui.button(edit, Some(g::TEXT), "", Kind::Quiet, Act::Hotkey(Hk::Edit(i))).label = tr("Change shortcut").into();
-        let test = put(60.0);
-        l.ui.button(test, None, tr("Test"), Kind::Normal, Act::Hotkey(Hk::Test(i))).detail = keys.clone();
-        let on = put(56.0);
+        // Made left to right, as that is the way Tab goes.
+        let (del, edit, test, on) = (put(32.0), put(32.0), put(60.0), put(56.0));
         let sp = l.ui.button(on, None, if s.enabled { tr("On") } else { tr("Off") }, if s.enabled && state.is_ok() { Kind::Primary } else { Kind::Normal }, Act::Hotkey(Hk::Toggle(i)));
         sp.role = Role::Toggle(s.enabled);
         sp.detail = keys.clone();
+        l.ui.button(test, None, tr("Test"), Kind::Normal, Act::Hotkey(Hk::Test(i))).detail = keys.clone();
+        let b = l.ui.button(edit, Some(g::TEXT), "", Kind::Quiet, Act::Hotkey(Hk::Edit(i)));
+        (b.label, b.detail) = (tr("Change shortcut").into(), keys.clone());
+        let b = l.ui.button(del, Some(g::DELETE), "", Kind::Quiet, Act::Hotkey(Hk::Delete(i)));
+        (b.label, b.detail) = (tr("Delete shortcut").into(), keys.clone());
     }
     let Some(e) = st.hk.as_ref() else {
         if cfg.shortcut.len() < hk::MAX {
@@ -582,7 +582,8 @@ fn custom_keys(l: &mut List) {
     l.section(if e.at.is_some() { tr("Change shortcut") } else { tr("New shortcut") });
     // The keys: written, or pressed.
     let sub = if e.recording { tr("Press the keys now. Esc cancels.") } else { tr("Press Record and then the keys, or write them like Alt+1") };
-    let total = (l.a.w - 2.0 * ROW_PAD) * 0.5;
+    // Room for the words under "Keys" as well: the controls take what they need, not half of the row.
+    let total = ((l.a.w - 2.0 * ROW_PAD) * 0.5).min(250.0);
     if let Some(q) = l.row(tr("Keys"), sub, total) {
         let rec = rect(q.right() - 96.0, q.cy() - 17.0, 96.0, 34.0);
         let fld = rect(q.right() - total, q.cy() - 17.0, total - 104.0, 34.0);
@@ -599,7 +600,9 @@ fn custom_keys(l: &mut List) {
         Does::Panel => {
             let panels: Vec<(String, bool, Act)> = hk::PANELS.iter().map(|p| (tr(p.1).to_string(), e.panel == p.0, Act::Hotkey(Hk::Panel(p.0)))).collect();
             l.choose(tr("Panel"), "", &panels[..3]);
-            l.choose("", "", &panels[3..]);
+            // Short rows, as the names have to fit.
+            l.choose("", "", &panels[3..5]);
+            l.choose("", "", &panels[5..]);
         }
         Does::App => l.field(tr("App"), tr("Its name, or the path of an .exe file"), Field::HotkeyTarget, tr("Name of an app")),
         Does::Command => l.field(tr("Command"), tr("As you would write it in search, such as: yt lo-fi"), Field::HotkeyTarget, tr("Command")),

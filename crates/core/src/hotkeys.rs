@@ -172,8 +172,15 @@ impl Kind {
 }
 
 /// The panels a shortcut can open: the name it is stored under, and what it is called.
-pub const PANELS: &[(&str, &str)] =
-    &[("start", "Start and search"), ("clips", "What was copied"), ("quick", "Quick settings"), ("sound", "Sound"), ("notifications", "Notifications"), ("settings", "Settings")];
+pub const PANELS: &[(&str, &str)] = &[
+    ("start", "Start and search"),
+    ("clips", "What was copied"),
+    ("quick", "Quick settings"),
+    ("sound", "Sound"),
+    ("notifications", "Notifications"),
+    ("switcher", "Switch windows"),
+    ("settings", "Settings"),
+];
 pub fn panel_name(id: &str) -> Option<&'static str> {
     PANELS.iter().find(|p| p.0 == id).map(|p| p.1)
 }
@@ -260,6 +267,34 @@ pub fn taken(list: &[Shortcut], me: Option<usize>, c: Chord) -> Option<usize> {
 /// Files that run something, or that Windows opens by running something. A shortcut of the kind "open" never
 /// starts them: what a program is for is the kind "app".
 const PROGRAMS: &[&str] = &[
+    "wsb",
+    "rdp",
+    "search-ms",
+    "xbap",
+    "jnlp",
+    "vsto",
+    "vsix",
+    "msh",
+    "msh1",
+    "msh2",
+    "mshxml",
+    "msh1xml",
+    "msh2xml",
+    "ps2",
+    "ps2xml",
+    "psc1",
+    "psc2",
+    "sct",
+    "iqy",
+    "oqy",
+    "rqy",
+    "dqy",
+    "msu",
+    "accdr",
+    "accde",
+    "one",
+    "cdxml",
+    "pssc",
     "exe",
     "com",
     "bat",
@@ -346,6 +381,11 @@ const PROGRAMS: &[&str] = &[
     "website",
 ];
 
+/// `C:\` or `C:/`: a path that starts on a drive.
+pub fn has_drive(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
 fn plain(s: &str) -> bool {
     s.len() <= 2048 && !s.chars().any(|c| c.is_control())
 }
@@ -394,6 +434,13 @@ pub fn target_problem(kind: Kind, target: &str) -> Option<&'static str> {
         Kind::Panel => panel_name(t).is_none().then_some("Choose a panel"),
         Kind::App => {
             let path = t.contains(['\\', '/']) || t.chars().nth(1) == Some(':');
+            if t.contains('%') {
+                return Some("This contains characters that cannot be used");
+            }
+            // A file is named by its whole path on a drive: Windows would look for a short one in other places.
+            if path && !has_drive(t) && !is_network(t) && !has_stream(t) {
+                return Some("Write the whole path of the .exe file, starting with its drive, such as C:/Tools/app.exe");
+            }
             if path && (is_network(t) || has_stream(t)) {
                 return Some("Only a file on this computer can be used");
             }
@@ -413,8 +460,12 @@ pub fn target_problem(kind: Kind, target: &str) -> Option<&'static str> {
             if is_network(t) || has_stream(t) {
                 return Some("Only a file on this computer can be used");
             }
-            if t.ends_with('.') {
+            if t.ends_with('.') || t.contains('%') {
                 return Some("This contains characters that cannot be used");
+            }
+            // As for an app: the whole path, as Windows would look for a short one in other places.
+            if !has_drive(t) {
+                return Some("Write the whole path, starting with its drive, such as C:/Users/me/notes.txt");
             }
             if PROGRAMS.contains(&extension(t).as_str()) {
                 return Some("Programs belong to an app shortcut, not to a link or file");
@@ -539,9 +590,48 @@ mod tests {
         assert!(target_problem(Kind::App, r"C:\Tools\a.exe::$DATA").is_some());
         assert!(target_problem(Kind::App, r"\\host\share\a.exe").is_some());
         assert!(target_problem(Kind::App, "").is_some());
+        // The whole path, on a drive, without variables.
+        for bad in [r"tools\a.exe", r"..\a.exe", r"\a.exe", r"C:a.exe", r"C:\%TEMP%\a.exe", r"C:\Tools\100%.exe"] {
+            assert!(target_problem(Kind::App, bad).is_some(), "{bad}");
+        }
+        assert!(target_problem(Kind::App, "C:/Tools/a.exe").is_none());
+        assert!(target_problem(Kind::Open, r"C:\%TEMP%\a.txt").is_some());
+        // A file or folder is told by its whole path as well.
+        for bad in ["notes.txt", r"docs\notes.txt", r"..\notes.txt", r"\notes.txt", "C:notes.txt", "Projects"] {
+            assert!(target_problem(Kind::Open, bad).is_some(), "{bad}");
+        }
+        assert!(target_problem(Kind::Open, "https://example.com/a%20b").is_none());
+        for e in [
+            "wsb",
+            "rdp",
+            "search-ms",
+            "xbap",
+            "jnlp",
+            "vsto",
+            "vsix",
+            "msh1",
+            "mshxml",
+            "ps2",
+            "ps2xml",
+            "psc1",
+            "psc2",
+            "sct",
+            "iqy",
+            "oqy",
+            "rqy",
+            "dqy",
+            "msu",
+            "accdr",
+            "accde",
+            "one",
+            "cdxml",
+            "pssc",
+        ] {
+            assert!(target_problem(Kind::Open, &format!(r"C:\x\a.{e}")).is_some(), "{e}");
+        }
         assert!(target_problem(Kind::Panel, "clips").is_none());
         assert!(target_problem(Kind::Panel, "nothing").is_some());
-        for ok in ["https://example.com/a?b=1", "HTTP://example.com", r"C:\Users\me\notes.txt", r"D:\Projects", "notes.txt"] {
+        for ok in ["https://example.com/a?b=1", "HTTP://example.com", r"C:\Users\me\notes.txt", r"D:\Projects", r"D:\", "C:/Users/me/a.txt"] {
             assert!(target_problem(Kind::Open, ok).is_none(), "{ok}");
         }
         for bad in [

@@ -1075,18 +1075,7 @@ impl App {
                 self.st.sound.muted ^= true;
                 self.volume_shown();
             }
-            Key::Switch(back) => {
-                if self.st.switch.is_empty() {
-                    self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
-                    self.st.switch = self.switch_all.clone();
-                    self.st.selected = 0;
-                    self.st.drafts.remove(&Field::Filter);
-                    // A quick press switches at once, without showing anything.
-                    self.after(Tick::Switcher, 90);
-                }
-                self.choose(if back { -1 } else { 1 });
-            }
+            Key::Switch(back) => self.switch_step(back),
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
             Key::Custom(n) => self.run_shortcut(n as usize, false),
             Key::Recorded(m, v) => self.recorded(m, v),
@@ -1098,6 +1087,46 @@ impl App {
                     wins::activate(h);
                 }
             }
+        }
+    }
+    /// One press of Alt+Tab: lists the windows when it is the first, and goes on to the next.
+    pub fn switch_step(&mut self, back: bool) {
+        self.switch_by(if back { -1 } else { 1 }, false);
+    }
+    /// `own`: the windows of Smooth are not on the list, and when one of them has the keyboard, the first of the others
+    /// is the one to go to.
+    fn switch_by(&mut self, mut by: isize, own: bool) {
+        if self.st.switch.is_empty() {
+            self.windows();
+            let me = std::process::id();
+            self.switch_all = self.st.wins.iter().filter(|w| !own || w.pid != me).map(|w| w.hwnd).collect();
+            self.st.switch = self.switch_all.clone();
+            self.st.selected = 0;
+            self.st.drafts.remove(&Field::Filter);
+            if own && by > 0 && self.switch_all.first() != Some(&wins::foreground()) {
+                by = 0;
+            }
+            // A quick press switches at once, without showing anything.
+            self.after(Tick::Switcher, 90);
+        }
+        self.choose(by);
+    }
+    /// The switcher by a shortcut of the user. With Alt held it stays until Alt is let go of, as with Alt+Tab; with keys
+    /// that have no Alt there is nothing to let go of, so it goes to the next window at once.
+    pub fn switcher_by_key(&mut self, alt: bool) {
+        if self.panel() == Some(&What::Switcher) || !self.st.switch.is_empty() {
+            return self.switch_by(1, true);
+        }
+        if alt {
+            // Told to the hook first: were Alt let go of between the look and the flag, nobody would end it.
+            keys::SWITCHING.store(true, Relaxed);
+            self.switch_by(1, true);
+            if !keys::alt_held() {
+                self.key(keys::Key::SwitchDone);
+            }
+        } else {
+            self.switch_by(1, true);
+            self.key(keys::Key::SwitchDone);
         }
     }
     /// What Windows does with Win and a letter. Only asked for when Windows did not get to see the keys.

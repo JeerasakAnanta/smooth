@@ -46,6 +46,9 @@ pub const MOD_CTRL: u8 = 2;
 pub const MOD_ALT: u8 = 4;
 pub const MOD_SHIFT: u8 = 8;
 
+/// Added to the number of a shortcut that opens the window switcher: while the switcher is open, its keys go on to the
+/// next window instead of being typed into it.
+pub const SWITCHER: u16 = 0x4000;
 /// How many shortcuts of the user the hook can know.
 const CHORDS: usize = 128;
 /// One each: bit 31 set, the number at 16–30, the modifiers at 8–11, the key in 0–7. Zero is an empty place. The hook
@@ -122,6 +125,8 @@ struct Machine {
     eaten: [bool; 256],
     /// Keys that were kept for a shortcut of the user, until they are let go of.
     mine: [bool; 256],
+    /// When a key of ours was last seen, for those whose release never came.
+    mine_at: [u32; 256],
 }
 impl Default for Machine {
     fn default() -> Self {
@@ -140,6 +145,7 @@ impl Default for Machine {
             down: [false; 256],
             eaten: [false; 256],
             mine: [false; 256],
+            mine_at: [0; 256],
         }
     }
 }
@@ -175,6 +181,9 @@ struct Held {
     shift: bool,
     ctrl: bool,
 }
+
+/// Milliseconds after which a key of ours that was never let go of is taken for let go of; a held key repeats sooner.
+const STALE: u32 = 3000;
 
 impl Machine {
     /// The modifiers held now, as `MOD_*`.
@@ -229,6 +238,11 @@ impl Machine {
             if down && !self.win {
                 self.by_hand = !injected;
             }
+        }
+        // A key of ours whose release never came (a program of an administrator, the lock screen) is not held any more
+        // when nothing has been heard of it for longer than the repeat of a held key takes to start.
+        if down && self.down[i] && self.mine[i] && now.wrapping_sub(self.mine_at[i]) > STALE {
+            (self.down[i], self.mine[i], self.eaten[i]) = (false, false, false);
         }
         let was = std::mem::replace(&mut self.down[i], down);
         let mut out = self.decide(vk, down, was, on, now);
@@ -297,16 +311,31 @@ impl Machine {
         // A key we kept for the user goes on being kept while it is held, also when the modifier was let go of first:
         // its repeats and its release must not reach a program that never saw it pressed.
         if down && was && self.mine[vk as usize & 255] {
+            self.mine_at[vk as usize & 255] = now;
             return Verdict { swallow: true, mask: false, key: None };
+        }
+        // The keys that opened the switcher go on to the next window while it is open, as Alt+Tab does.
+        if on.switching && !on.record && self.alt && (on.chords)(self.mods(), vk).is_some_and(|n| n & SWITCHER != 0) {
+            let first = down && !was;
+            if first {
+                self.mine[vk as usize & 255] = true;
+                self.mine_at[vk as usize & 255] = now;
+                // With Win in the keys, as with the first press: Windows must not take Win for a press of its own.
+                self.kept |= self.win;
+            }
+            self.alt_kept = true;
+            // Always forwards: Shift is part of the keys here, not a wish to go back.
+            return Verdict { swallow: true, mask: first && self.win, key: first.then_some(Key::Switch(false)) };
         }
         // The keys of the user come before ours. While the switcher is open its keys are its own.
         if on.record || !on.switching {
             let mods = self.mods();
-            let key = if on.record { Some(Key::Recorded(mods, vk)) } else { (on.chords)(mods, vk).map(Key::Custom) };
+            let key = if on.record { Some(Key::Recorded(mods, vk)) } else { (on.chords)(mods, vk).map(|n| Key::Custom(n & !SWITCHER)) };
             if let Some(key) = key {
                 let first = down && !was;
                 if first {
                     self.mine[vk as usize & 255] = true;
+                    self.mine_at[vk as usize & 255] = now;
                     // As with Win+1: Windows must not think that Win or Alt was pressed on its own.
                     self.kept |= self.win;
                     self.alt_kept |= self.alt;
@@ -405,6 +434,10 @@ pub fn paste() {
     unsafe {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
+}
+/// Is Alt held down this moment?
+pub fn alt_held() -> bool {
+    unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 }
 }
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
 pub fn busy() -> bool {
@@ -867,6 +900,22 @@ mod tests {
         assert!(v[5].swallow && v[6].swallow);
     }
     #[test]
+    fn a_key_whose_release_never_came_does_not_stay_ours() {
+        let (on, mut m) = (user(), Machine::default());
+        // Alt+1 was taken, and its release (and Alt's) went to a program we cannot hear.
+        assert_eq!(m.step(ALT, true, &on, 100, false).key, None);
+        assert_eq!(m.step(0x31, true, &on, 110, false).key, Some(Key::Custom(1)));
+        // Repeats keep it ours...
+        assert!(m.step(0x31, true, &on, 600, false).swallow);
+        assert!(m.step(0x31, true, &on, 1100, false).swallow);
+        // ...but long after the last one it is a new press, and Alt agrees with Windows that it is not held.
+        m.agree(0x41, Held { win: false, alt: false, shift: false, ctrl: false }, 20000);
+        assert!(!m.alt);
+        m.step(ALT, true, &on, 20100, false);
+        let v = m.step(0x31, true, &on, 20110, false);
+        assert_eq!(v.key, Some(Key::Custom(1)), "the shortcut works again");
+    }
+    #[test]
     fn keys_without_a_modifier_are_not_taken() {
         set_chords(&[(0, 0x31, 5), (MOD_ALT, 0x32, 6)]);
         assert_eq!((lookup(0, 0x31), lookup(MOD_ALT, 0x32)), (None, Some(6)));
@@ -900,6 +949,62 @@ mod tests {
         run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
         let v = run(&mut m, &On { chords: mine, switching: true, ..ALL }, &[(TAB, false), (0x31, true), (0x31, false)]);
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::SwitchKey(0x31)) });
+    }
+    /// Alt+Q opens the switcher; Alt+1 is an ordinary shortcut.
+    fn with_switcher(m: u8, vk: u16) -> Option<u16> {
+        match (m, vk) {
+            (m, 0x57) if m == MOD_WIN | MOD_ALT => Some(5 | SWITCHER),
+            (m, 0x45) if m == MOD_ALT | MOD_SHIFT => Some(6 | SWITCHER),
+            (MOD_ALT, 0x51) => Some(4 | SWITCHER),
+            (MOD_ALT, 0x31) => Some(1),
+            _ => None,
+        }
+    }
+    #[test]
+    fn the_keys_of_the_switcher_go_on_to_the_next_window() {
+        const Q: u16 = 0x51;
+        let closed = On { chords: with_switcher, ..ALL };
+        let open = On { switching: true, ..closed };
+        // The first press is a shortcut like any other, and does not show the flag.
+        let mut m = Machine::default();
+        let v = run(&mut m, &closed, &[(ALT, true), (Q, true), (Q, false)]);
+        assert_eq!(v[1].key, Some(Key::Custom(4)));
+        // Pressed again with Alt held: the next window, every time, and never typed into the filter.
+        let v = run(&mut m, &open, &[(Q, true), (Q, false), (Q, true), (Q, false), (Q, true), (Q, false)]);
+        for i in [0, 2, 4] {
+            assert_eq!(v[i], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) }, "press {i}");
+        }
+        assert!(v[1].swallow && v[3].swallow && v[5].swallow && v[1].key.is_none(), "the releases");
+        // Alt+Shift+Q is not the shortcut: it is a key of the switcher.
+        let v = run(&mut m, &open, &[(VK_LSHIFT.0, true), (Q, true)]);
+        assert_eq!(v[1].key, Some(Key::SwitchKey(Q)));
+        // A held key repeats without moving on.
+        let mut m = Machine::default();
+        let v = run(&mut m, &open, &[(ALT, true), (Q, true), (Q, true), (Q, true), (Q, false)]);
+        assert_eq!(v[1].key, Some(Key::Switch(false)));
+        assert!(v[2].swallow && v[2].key.is_none() && v[3].key.is_none());
+        // Other keys are still the switcher's own, shortcuts of the user included.
+        let v = run(&mut Machine::default(), &open, &[(ALT, true), (0x31, true), (0x32, true)]);
+        assert_eq!((v[1].key, v[2].key), (Some(Key::SwitchKey(0x31)), Some(Key::SwitchKey(0x32))));
+        // Alt+Shift+E: the keys have Shift in them, and pressed again it is still forwards, not back and forth.
+        let mut m = Machine::default();
+        let v = run(&mut m, &closed, &[(ALT, true), (VK_LSHIFT.0, true), (0x45, true), (0x45, false)]);
+        assert_eq!(v[2].key, Some(Key::Custom(6)));
+        let v = run(&mut m, &open, &[(0x45, true), (0x45, false), (0x45, true), (0x45, false)]);
+        assert_eq!((v[0].key, v[2].key), (Some(Key::Switch(false)), Some(Key::Switch(false))));
+        // Win+Alt+W: the same, and Win does not open Start when it is let go of.
+        let mut m = Machine::default();
+        let v = run(&mut m, &closed, &[(LWIN, true), (ALT, true), (0x57, true), (0x57, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Custom(5)) });
+        let v = run(&mut m, &open, &[(0x57, true), (0x57, false), (0x57, true), (0x57, false), (ALT, false)]);
+        assert_eq!((v[0].key, v[2].key), (Some(Key::Switch(false)), Some(Key::Switch(false))));
+        assert_eq!(v[4].key, Some(Key::SwitchDone));
+        let v = run(&mut m, &ALL, &[(LWIN, false)]);
+        assert!(v[0].key.is_none(), "Start must not open afterwards");
+        assert!(!m.win && !m.alt, "nothing stays held");
+        // Letting go of Alt ends it.
+        let v = run(&mut Machine::default(), &open, &[(ALT, true), (Q, true), (Q, false), (ALT, false)]);
+        assert_eq!(v[3].key, Some(Key::SwitchDone));
     }
     #[test]
     fn recording_takes_the_keys_and_nothing_happens() {

@@ -1753,6 +1753,8 @@ impl App {
                 }
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
+                // A file may have been removed since Smooth started.
+                self.look_for_targets();
             }
             _ => {}
         }

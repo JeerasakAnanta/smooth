@@ -212,6 +212,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
+        "settings-keys-edit" => {
+            use smooth_core::hotkeys::{Kind as Does, Shortcut};
+            let sc = |k: &str, kind, t: &str| Shortcut { keys: k.into(), kind, target: t.into(), enabled: true };
+            st.cfg.shortcut = vec![sc("Alt+1", Does::App, "notepad"), sc("Win+Shift+K", Does::Panel, "clips"), sc("Alt+8", Does::Open, r"D:\gone\notes.txt")];
+            st.gone.insert(r"D:\gone\notes.txt".into());
+            st.drafts.insert(Field::HotkeyKeys, TextBox::new("Alt+9"));
+            st.drafts.insert(Field::HotkeyTarget, TextBox::new("foobar_unknown_cmd"));
+            let error = Some(tr("Check this, then press Save again to keep the shortcut anyway").to_string());
+            st.hk = Some(HkEdit { at: None, kind: Does::Command, panel: "start", recording: false, confirmed: Some("x".into()), error });
+            What::Settings(Page::Keys)
+        }
         _ => match name.split_once('-') {
             Some(("settings", p)) => What::Settings(page(p)?),
             Some(("widget", i)) => What::Widget(island(i)?),

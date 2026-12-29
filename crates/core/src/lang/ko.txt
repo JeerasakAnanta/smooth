@@ -617,3 +617,5 @@ The app is not found = The app is not found
 This file or folder is not found = This file or folder is not found
 What was copied = What was copied
 Only a file on this computer can be used = Only a file on this computer can be used
+Write the whole path of the .exe file, starting with its drive, such as C:/Tools/app.exe = Write the whole path of the .exe file, starting with its drive, such as C:/Tools/app.exe
+Write the whole path, starting with its drive, such as C:/Users/me/notes.txt = Write the whole path, starting with its drive, such as C:/Users/me/notes.txt

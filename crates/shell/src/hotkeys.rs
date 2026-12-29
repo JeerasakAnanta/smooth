@@ -36,6 +36,28 @@ pub fn guess_app(st: &State, t: &str) -> Option<String> {
     st.apps.iter().filter_map(|a| smooth_core::search::score(t, &a.name).map(|s| (s, a))).max_by_key(|x| x.0).map(|x| x.1.id.clone())
 }
 
+/// The windows of the program that runs from this file, on any screen. Paths are the same whatever the case or slash.
+pub fn windows_of(st: &State, path: &str) -> Vec<isize> {
+    let same = |a: &str| a.replace('/', "\\").eq_ignore_ascii_case(&path.replace('/', "\\"));
+    st.wins.iter().filter(|w| !w.exe.is_empty() && same(&w.exe)).map(|w| w.hwnd).collect()
+}
+
+impl App {
+    /// A shortcut of a program that is not among the installed apps: start it, bring it forward, or go to its next window.
+    fn go_on_exe(&mut self, path: &str) {
+        use smooth_core::tasks::{next_window, Next};
+        let w = windows_of(&self.st, path);
+        let minimized = |h: isize| self.st.wins.iter().any(|x| x.hwnd == h && x.minimized);
+        match next_window(&w, self.st.active, minimized, false) {
+            Next::Start | Next::Hide(_) => self.open_checked(path.to_string(), true),
+            Next::Show(h) => {
+                self.close(false);
+                smooth_platform::wins::activate(h);
+            }
+        }
+    }
+}
+
 fn is_exe_path(t: &str) -> bool {
     t.contains(['\\', '/']) && t.to_ascii_lowercase().ends_with(".exe")
 }
@@ -56,7 +78,17 @@ pub fn chord_table(c: &smooth_core::config::Config) -> Vec<(u8, u16, u16)> {
         return vec![];
     }
     let states = hk::states(&c.shortcut);
-    states.iter().zip(&c.shortcut).enumerate().filter(|(_, (_, s))| s.enabled).filter_map(|(i, (s, _))| s.ok().map(|c| (c.mods, c.vk, i as u16))).collect()
+    states
+        .iter()
+        .zip(&c.shortcut)
+        .enumerate()
+        .filter(|(_, (_, s))| s.enabled)
+        .filter_map(|(i, (s, sc))| {
+            // Those that open the switcher are told apart, so that the hook can go on with them while it is open.
+            let switcher = sc.kind == Kind::Panel && sc.target.trim() == "switcher";
+            s.ok().map(|c| (c.mods, c.vk, i as u16 | if switcher && c.mods & hk::ALT != 0 { keys::SWITCHER } else { 0 }))
+        })
+        .collect()
 }
 
 impl App {
@@ -84,7 +116,8 @@ impl App {
                     // Opens it when it is not open, brings it forward when it is, and goes on to its next window.
                     self.go_on(&id);
                 } else if is_exe_path(target) {
-                    self.open_checked(target.to_string(), true);
+                    // A program that is not among the installed apps: its windows are told by the file they run from.
+                    self.go_on_exe(target);
                 } else {
                     self.say(tr("App not found"), target);
                 }
@@ -108,6 +141,7 @@ impl App {
                     "quick" => self.key(Key::Quick),
                     "sound" => self.key(Key::Sound),
                     "notifications" => self.key(Key::Notifications),
+                    "switcher" => self.switcher_by_key(Chord::parse(&s.keys).is_some_and(|c| c.mods & hk::ALT != 0) && !test),
                     "settings" => self.act(Act::Open(What::Settings(Page::General)), at),
                     _ => self.say(tr("This shortcut cannot be used"), target),
                 }
@@ -121,27 +155,36 @@ impl App {
         self.expect();
         self.close(false);
         let link = self.link.clone();
+        let all = self.disk_targets();
+        let kind = if program { Kind::App } else { Kind::Open };
         smooth_platform::util::thread("open", move || {
+            if hk::target_problem(kind, &target).is_some() {
+                return link.send(crate::jobs::Msg::Said(tr("Not found").into(), target));
+            }
             let p = Path::new(&target);
             if if program { p.is_file() } else { p.exists() } {
                 smooth_platform::util::open(&target);
             } else {
                 link.send(crate::jobs::Msg::Said(tr("Not found").into(), target));
+                // So that Settings shows it as unusable too.
+                link.send(crate::jobs::Msg::Gone(not_there(all)));
             }
         });
     }
 
+    /// The files and programs that the shortcuts point to.
+    fn disk_targets(&self) -> Vec<String> {
+        self.st.cfg.shortcut.iter().filter(|s| need_disk(s)).map(|s| s.target.trim().to_string()).collect()
+    }
+
     /// Asks, off the interface's thread, which files and programs of the shortcuts are not there.
     pub fn look_for_targets(&self) {
-        let list: Vec<String> = self.st.cfg.shortcut.iter().filter(|s| need_disk(s)).map(|s| s.target.trim().to_string()).collect();
+        let list = self.disk_targets();
         let link = self.link.clone();
         if list.is_empty() {
             return link.send(crate::jobs::Msg::Gone(vec![]));
         }
-        smooth_platform::util::thread("targets", move || {
-            let gone = list.into_iter().filter(|t| !Path::new(t).exists()).collect();
-            link.send(crate::jobs::Msg::Gone(gone));
-        });
+        smooth_platform::util::thread("targets", move || link.send(crate::jobs::Msg::Gone(not_there(list))));
     }
 
     /// The keys that were pressed while Smooth listened for them.
@@ -291,15 +334,8 @@ impl App {
             let other = &self.st.cfg.shortcut[j];
             return self.hk_fail(format!("{} {}", tr("These keys already belong to another shortcut:"), shortcut_what(&self.st, other)));
         }
-        let typed = self.st.draft(Field::HotkeyTarget).to_string();
-        let target = match e.kind {
-            Kind::Panel => e.panel.to_string(),
-            Kind::App => match guess_app(&self.st, &typed) {
-                Some(id) if !typed.contains(['\\', '/']) => id,
-                _ if is_exe_path(hk::clean(Kind::App, &typed).as_str()) => hk::clean(Kind::App, &typed),
-                _ => return self.hk_fail(tr("No installed app has this name. Write the name of an app, or the path of an .exe file").into()),
-            },
-            k => hk::clean(k, &typed),
+        let Some(target) = typed_target(&self.st, &e) else {
+            return self.hk_fail(tr("No installed app has this name. Write the name of an app, or the path of an .exe file").into());
         };
         if let Some(why) = hk::target_problem(e.kind, &target) {
             return self.hk_fail(tr(why).into());
@@ -325,6 +361,21 @@ impl App {
     }
 }
 
+/// What the editor holds as the target: the id of an app, the line, the path, the name of a panel. None for an app that is
+/// neither installed nor the path of an .exe file.
+fn typed_target(st: &State, e: &HkEdit) -> Option<String> {
+    let typed = st.draft(Field::HotkeyTarget).to_string();
+    Some(match e.kind {
+        Kind::Panel => e.panel.to_string(),
+        Kind::App => match guess_app(st, &typed) {
+            Some(id) if !typed.contains(['\\', '/']) => id,
+            _ if is_exe_path(hk::clean(Kind::App, &typed).as_str()) => hk::clean(Kind::App, &typed),
+            _ => return None,
+        },
+        k => hk::clean(k, &typed),
+    })
+}
+
 /// What the shortcut does, in words.
 pub fn shortcut_what(st: &State, s: &Shortcut) -> String {
     let what = match s.kind {
@@ -335,9 +386,18 @@ pub fn shortcut_what(st: &State, s: &Shortcut) -> String {
     format!("{}: {}", tr(s.kind.label()), what)
 }
 
+/// Of these paths, those that are not on the disk. Slow when the drive is, so not for the interface's thread.
+fn not_there(list: Vec<String>) -> Vec<String> {
+    list.into_iter().filter(|t| !Path::new(t).exists()).collect()
+}
+
 /// A shortcut that points to something on a disk.
 fn need_disk(s: &Shortcut) -> bool {
     let t = s.target.trim();
+    // What is not allowed is never given to the disk: a network path would make Windows connect to that machine.
+    if hk::target_problem(s.kind, &s.target).is_some() {
+        return false;
+    }
     match s.kind {
         Kind::App => is_exe_path(t),
         Kind::Open => !t.is_empty() && !hk::is_web(t),
@@ -360,6 +420,13 @@ pub fn target_missing(st: &State, s: &Shortcut) -> Option<&'static str> {
 
 fn hk_warnings(st: &State, s: &Shortcut, chord: Chord) -> Vec<String> {
     let mut v: Vec<String> = hk::warnings(chord).into_iter().map(|w| tr(w).to_string()).collect();
+    v.extend(target_warnings(st, s));
+    v
+}
+
+/// What is doubtful about the target: an app or a file that is not there, a command that Smooth does not know.
+fn target_warnings(st: &State, s: &Shortcut) -> Vec<String> {
+    let mut v = vec![];
     if let Some(w) = target_missing(st, s) {
         v.push(tr(w).into());
     }
@@ -396,6 +463,12 @@ pub fn hk_notes(st: &State, e: &HkEdit) -> Vec<String> {
         let t = st.draft(Field::HotkeyTarget).trim();
         if let Some(id) = guess_app(st, t).filter(|_| !t.contains(['\\', '/'])) {
             v.push(format!("{} {}", tr("Opens:"), st.app_name(&id)));
+        }
+    }
+    // After the first press of Save the doubts stay in view until the shortcut is fixed or kept anyway.
+    if e.confirmed.is_some() {
+        if let Some(target) = typed_target(st, e) {
+            v.extend(target_warnings(st, &Shortcut { keys: String::new(), kind: e.kind, target, enabled: true }));
         }
     }
     if let Some(m) = &e.error {
@@ -437,6 +510,37 @@ mod tests {
         assert_eq!(guess_app(&st, r"C:\nowhere\x.exe"), None);
     }
     #[test]
+    fn the_windows_of_a_program_are_told_by_its_file() {
+        use smooth_platform::wins::Win;
+        let mut st = state();
+        let w = |h, exe: &str| Win { hwnd: h, title: String::new(), aumid: String::new(), exe: exe.into(), pid: 1, minimized: false, monitor: 0 };
+        st.wins = vec![w(1, r"C:\Tools\App.exe"), w(2, r"C:\Tools\Other.exe"), w(3, r"c:\tools\app.EXE"), w(4, "")];
+        assert_eq!(windows_of(&st, r"C:\Tools\app.exe"), vec![1, 3]);
+        assert_eq!(windows_of(&st, "C:/Tools/app.exe"), vec![1, 3]);
+        assert!(windows_of(&st, r"C:\Tools\none.exe").is_empty());
+        assert!(windows_of(&st, "").is_empty());
+    }
+    #[test]
+    fn the_doubt_stays_in_view_until_the_shortcut_is_kept() {
+        let mut st = state();
+        let mut e = HkEdit { at: None, kind: Kind::Command, panel: "start", recording: false, confirmed: None, error: None };
+        st.drafts.insert(Field::HotkeyKeys, TextBox::new("Alt+9"));
+        st.drafts.insert(Field::HotkeyTarget, TextBox::new("foobar_unknown_cmd"));
+        let said = |v: Vec<String>| v.iter().any(|n| n == tr("Smooth does not know this command"));
+        assert!(!said(hk_notes(&st, &e)), "not before Save was pressed");
+        e.confirmed = Some("Alt+9".into());
+        e.error = Some(tr("Check this, then press Save again to keep the shortcut anyway").into());
+        let v = hk_notes(&st, &e);
+        assert!(said(v.clone()) && v.last().is_some_and(|n| n == tr("Check this, then press Save again to keep the shortcut anyway")));
+        // A file that is gone is told as well, and the doubt ends when what was written is fine.
+        e.kind = Kind::Open;
+        st.drafts.insert(Field::HotkeyTarget, TextBox::new(r"D:\gone\a.txt"));
+        st.gone.insert(r"D:\gone\a.txt".into());
+        assert!(hk_notes(&st, &e).iter().any(|n| n == tr("This file or folder is not found")));
+        st.gone.clear();
+        assert!(!hk_notes(&st, &e).iter().any(|n| n == tr("This file or folder is not found")));
+    }
+    #[test]
     fn a_removed_app_is_not_replaced_by_one_with_a_similar_name() {
         let mut st = state();
         let s = Shortcut { keys: "Alt+1".into(), kind: Kind::App, target: "steam2".into(), enabled: true };
@@ -455,6 +559,28 @@ mod tests {
         assert_eq!(target_missing(&st, &file), Some("This file or folder is not found"));
         assert_eq!(target_missing(&st, &web), None);
         assert!(need_disk(&file) && !need_disk(&web));
+    }
+    #[test]
+    fn a_network_path_of_the_config_never_goes_to_the_disk() {
+        let mut st = state();
+        for (kind, t) in [
+            (Kind::App, r"\\h\s\a.exe"),
+            (Kind::App, "//h/s/a.exe"),
+            (Kind::Open, r"\\h\s\a.txt"),
+            (Kind::Open, "//h/s/a.txt"),
+            (Kind::Open, r"\\?\C:\a.txt"),
+            (Kind::Open, r"\\.\pipe\x"),
+            (Kind::Open, "relative.txt"),
+        ] {
+            let s = Shortcut { keys: "Alt+2".into(), kind, target: t.into(), enabled: true };
+            assert!(!need_disk(&s), "{t}");
+            st.cfg.shortcut.push(s);
+        }
+        let ok = Shortcut { keys: "Alt+4".into(), kind: Kind::Open, target: r"D:\a\b.txt".into(), enabled: true };
+        st.cfg.shortcut.push(ok);
+        // The same filter that `disk_targets` uses: only the good file is left.
+        let left: Vec<_> = st.cfg.shortcut.iter().filter(|s| need_disk(s)).map(|s| s.target.as_str()).collect();
+        assert_eq!(left, [r"D:\a\b.txt"]);
     }
     #[test]
     fn only_what_is_safe_is_done_by_a_key() {
@@ -487,6 +613,9 @@ mod tests {
             s("Alt+4", Kind::Panel, "clips", true),
         ];
         assert_eq!(chord_table(&st.cfg), vec![(hk::ALT, 0x31, 0), (hk::ALT, 0x34, 5)]);
+        // The switcher with Alt is marked; without Alt there is nothing to hold, so it is not.
+        st.cfg.shortcut = vec![s("Alt+Q", Kind::Panel, "switcher", true), s("Win+Q", Kind::Panel, "switcher", true), s("Alt+W", Kind::Panel, "clips", true)];
+        assert_eq!(chord_table(&st.cfg), vec![(hk::ALT, 0x51, keys::SWITCHER), (hk::WIN, 0x51, 1), (hk::ALT, 0x57, 2)]);
         st.cfg.general.user_keys = false;
         assert!(chord_table(&st.cfg).is_empty());
     }
